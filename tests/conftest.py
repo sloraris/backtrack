@@ -26,6 +26,7 @@ class FakeDocker:
         self.items: list[Container] = []
         self.calls: list[tuple[str, str]] = []
         self.fail_start: set[str] = set()
+        self.fail_stop: set[str] = set()
         self.host_commands: list[tuple[str, dict]] = []
         self.host_result = (0, "ok\n")
         self.on_host_command = None
@@ -49,6 +50,8 @@ class FakeDocker:
 
     def stop(self, cid, timeout):
         self.calls.append(("stop", cid))
+        if cid in self.fail_stop:
+            raise DockerError("docker socket: timed out")
         self._get(cid).state = "exited"
 
     def start(self, cid):

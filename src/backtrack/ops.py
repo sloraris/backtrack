@@ -28,6 +28,50 @@ class OpError(Exception):
         self.detail = detail
 
 
+def holds_mount(folder: Path) -> bool:
+    """True when the folder, or a folder inside it, is a mount point."""
+    return os.path.ismount(folder) or any(
+        os.path.ismount(os.path.join(root, d)) for root, dirs, _ in os.walk(folder) for d in dirs)
+
+
+def clear_folder(folder: Path, keep_ignore: bool = False) -> None:
+    """Delete what's in the folder, never reaching into something mounted inside it."""
+    for child in list(folder.iterdir()):
+        if keep_ignore and child.name == IGNORE_FILE:
+            continue
+        if child.is_dir() and not child.is_symlink():
+            if holds_mount(child):
+                raise OpError(f"{child} has something mounted in it")
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+
+
+def merge_into(src: Path, dst: Path) -> None:
+    """Move a restored tree into place. Folders that already exist (empty ones, from a `mkdir -p`) are kept and
+    filled, since a container may have them mounted; they get the restored owner and mode."""
+    if not (dst.exists() or dst.is_symlink()):
+        os.rename(src, dst)
+        return
+    for child in list(src.iterdir()):
+        to = dst / child.name
+        if to.is_dir() and not to.is_symlink():
+            if child.is_dir() and not child.is_symlink():
+                merge_into(child, to)
+                continue
+            # Docker makes a folder where a mounted file was missing
+            for root, _dirs, _files in os.walk(to, topdown=False):
+                os.rmdir(root)
+        os.replace(child, to)
+    st = src.stat()
+    try:
+        os.chown(dst, st.st_uid, st.st_gid)
+    except PermissionError:
+        pass
+    shutil.copystat(src, dst)
+    src.rmdir()
+
+
 class Agent:
     def __init__(self, cfg: Config, docker: DockerClient, restic: Restic, share: Share, notifier: Notifier):
         self.cfg = cfg
@@ -83,16 +127,28 @@ class Agent:
                 "snapshot": snapshot, "ok": ok}
 
     def _stop(self, stack: Stack, job: Job, trigger: str) -> list[str]:
-        """Stop the stack's running containers. Returns the ids that were running."""
+        """Stop the stack's running containers. Returns the ids that were running. If one won't stop, the ones
+        already stopped are started again before the error is raised."""
         running = [c for c in stack.stop_order() if c.running]
         if not running:
             job.log("stack has no running containers; nothing to stop")
             return []
         call_hooks(self._hooks(stack, "pre-stop"), self._hook_payload(stack, "pre-stop", trigger), job.log)
         timeout = int(self.cfg.get("STOP_TIMEOUT"))
+        tried = []
         for c in running:
             job.log(f"stopping {c.name}")
-            self.docker.stop(c.id, timeout)
+            tried.append(c.id)
+            try:
+                self.docker.stop(c.id, timeout)
+            except Exception as e:
+                job.log(f"ERROR: could not stop {c.name}: {e}; starting the stack again")
+                try:
+                    # including this one: a stop that timed out may still have taken it down
+                    self._start(stack, tried, job, trigger, None, False)
+                except OpError:
+                    pass  # logged and alerted by _start; the failed stop is the error to report
+                raise
         return [c.id for c in running]
 
     def _start(self, stack: Stack, ids: list[str], job: Job, trigger: str, snapshot: str | None,
@@ -258,8 +314,9 @@ class Agent:
             raise OpError(f"post-restore command exited {code}", output[-2000:])
 
     @staticmethod
-    def _carry_over(old: Path, new: Path, job: Job) -> None:
-        """Move data that was excluded from backups from the old folder into the restored one."""
+    def _carry_over(old: Path, new: Path, job: Job, moved: list[Path]) -> None:
+        """Move data that was excluded from backups from the old folder into the restored one. Each path moved is
+        added to `moved`, so a restore that fails later can put it back."""
         for rel in literal_matches(old, literal_ignores(old / IGNORE_FILE, old)):
             src, dst = old / rel, new / rel
             if not (src.exists() or src.is_symlink()) or dst.exists() or dst.is_symlink():
@@ -275,7 +332,22 @@ class Agent:
                 except PermissionError:
                     pass
             os.rename(src, dst)
+            moved.append(rel)
             job.log(f"kept excluded {rel} from the previous folder")
+
+    @staticmethod
+    def _put_back(old: Path, new: Path, moved: list[Path], job: Job) -> list[Path]:
+        """Undo _carry_over: excluded data is in no snapshot, so the folder to roll back to must hold it again.
+        Returns the paths that couldn't be moved."""
+        stuck = []
+        for rel in reversed(moved):
+            try:
+                os.rename(new / rel, old / rel)
+                job.log(f"moved excluded {rel} back to {old.name}")
+            except OSError as e:
+                job.log(f"ERROR: could not move excluded {rel} back to {old.name}: {e}")
+                stuck.append(rel)
+        return stuck
 
     def _set_aside(self, path: Path, job: Job) -> Path | None:
         if not (path.exists() or path.is_symlink()):
@@ -308,7 +380,11 @@ class Agent:
                     f"machine {snap.tag('machine')}) into {target}")
 
             stop_stack = Stack(**{**stack.__dict__, "mode": "stop"})  # restores always stop the stack
-            ids = self._stop(stop_stack, job, "restore")
+            try:
+                ids = self._stop(stop_stack, job, "restore")
+            except Exception as e:
+                self.notifier.failure(name, "restore", f"could not stop the stack: {e}. Nothing was changed.")
+                raise
             safety = None
             try:
                 if has_files(target):
@@ -319,6 +395,7 @@ class Agent:
                 self.notifier.failure(name, "restore", f"safety snapshot failed: {e}", getattr(e, "tail", ""))
                 raise
             aside = None
+            carried: list[Path] = []
             try:
                 aside = self._set_aside(target, job)
                 if aside:
@@ -329,14 +406,20 @@ class Agent:
                 self.restic.restore(snap, target)
                 job.log("files restored")
                 if aside:
-                    self._carry_over(aside, target, job)
+                    self._carry_over(aside, target, job, carried)
                 self._post_restore(name, stack.post_restore, target, snap, job)
                 if aside:
                     self.asides.update(str(aside), restore_ok=True, restored_at=self.clock(),
                                        size=folder_size(aside))
             except Exception as e:
-                hint = (f"The stack is left stopped. To roll back: remove {target} and rename {aside} to "
-                        f"{target.name}, then start the stack." if aside else "The stack is left stopped.")
+                hint = "The stack is left stopped."
+                if aside:
+                    stuck = self._put_back(aside, target, carried, job)
+                    if stuck:
+                        hint += (f" {', '.join(map(str, stuck))} is excluded from backups and now exists only in "
+                                 f"{target}: move it back into {aside} before anything else.")
+                    hint += (f" To roll back: remove {target} and rename {aside} to {target.name}, then start the "
+                             "stack. Roll back before restoring again, so excluded data comes along.")
                 job.log(f"ERROR: {e}. {hint}")
                 self.notifier.failure(name, "restore", f"{e}. {hint}", getattr(e, "tail", "") or
                                       getattr(e, "detail", ""))
@@ -377,10 +460,8 @@ class Agent:
             job.log(f"{target} is missing or empty; restoring snapshot {snap.short_id} "
                     f"({snap.time:%Y-%m-%d %H:%M}, machine {snap.tag('machine')})")
             try:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                self.restic.restore(snap, target)
                 stack = self.find(name)
-                self._post_restore(name, stack.post_restore if stack else None, target, snap, job)
+                self._fill(name, stack.post_restore if stack else None, target, snap, job)
             except (ResticError, OpError, DockerError, OSError) as e:
                 detail = getattr(e, "tail", "") or getattr(e, "detail", "")
                 job.log(f"ERROR: auto-restore failed: {e}\n{detail}")
@@ -388,6 +469,49 @@ class Agent:
                 return 1
             job.log("restored")
             return 0
+
+    def _fill(self, name: str, post_restore: str | None, target: Path, snap: Snapshot, job: Job) -> None:
+        """Restore into a folder that has no files, all or nothing. The files land in `<folder>.auto-restore` first,
+        and a failure after they moved in empties the folder again: a partial copy left behind would pass for real
+        data on the next try, and the next backup would make it the latest."""
+        folder = Path(os.path.realpath(target))
+        had_ignore = (folder / IGNORE_FILE).exists()
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        # Files can't be renamed into another filesystem, so a mounted folder is restored in place.
+        staging = None if holds_mount(folder) else folder.with_name(folder.name + ".auto-restore")
+        if staging and staging.exists():
+            job.log(f"removing {staging}, left by an interrupted auto-restore")
+            clear_folder(staging)
+        try:
+            self.restic.restore(snap, staging or folder)
+        except BaseException:
+            if staging:
+                self._undo_fill(staging, False, job, remove=True)
+            else:
+                self._undo_fill(folder, had_ignore, job)
+            raise
+        try:
+            if staging:
+                merge_into(staging, folder)
+            self._post_restore(name, post_restore, target, snap, job)
+        except BaseException:
+            self._undo_fill(folder, had_ignore, job)
+            if staging:
+                self._undo_fill(staging, False, job, remove=True)
+            raise
+
+    @staticmethod
+    def _undo_fill(folder: Path, keep_ignore: bool, job: Job, remove: bool = False) -> None:
+        if not folder.exists():
+            return
+        try:
+            clear_folder(folder, keep_ignore)
+            if remove:
+                folder.rmdir()
+            job.log(f"{'removed' if remove else 'emptied'} {folder}; the next auto-restore starts over")
+        except (OSError, OpError) as e:
+            job.log(f"ERROR: could not empty {folder}: {e}. It may hold a partial restore; empty it by hand "
+                    "before trying again.")
 
     # -- set-aside folders ----------------------------------------------------------------------------------
     @property

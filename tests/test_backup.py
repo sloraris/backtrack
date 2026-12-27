@@ -2,6 +2,7 @@ import shutil
 
 import pytest
 
+from backtrack.docker import DockerError
 from backtrack.ops import OpError
 from backtrack.stacks import L_KEEP, L_MODE, L_PATH, L_POST_START, L_PRE_STOP
 
@@ -128,6 +129,19 @@ def test_start_failure_alerts(lab):
     with pytest.raises(OpError, match="did not start"):
         lab.agent.backup("app", lab.job())
     assert any(f[1] == "start" for f in lab.notifier.failures)
+
+
+def test_failed_stop_starts_the_stack_again(lab):
+    lab.stack_dir("app")
+    lab.docker.add("app", "db", {L_MODE: "stop"})
+    lab.docker.add("app", "web", {L_MODE: "stop"}, depends_on=["db"])
+    lab.docker.fail_stop = {"app-db"}
+    with pytest.raises(DockerError):
+        lab.agent.backup("app", lab.job())
+    assert lab.docker.calls == [("stop", "app-web"), ("stop", "app-db"), ("start", "app-db"), ("start", "app-web")]
+    assert all(c.running for c in lab.docker.items)
+    assert lab.restic.snapshots("app") == []
+    assert len(lab.notifier.failures) == 1
 
 
 def test_nightly_continues_after_a_failure_and_reports(lab):

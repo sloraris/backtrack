@@ -6,7 +6,7 @@ Backtrack backs up Docker Compose stacks with restic. Every Docker host runs one
 write to one shared restic repo. One agent can also run the hub: a web UI and API for the whole fleet. Agents
 never depend on the hub, the management plane (Komodo, Portainer, ...) or each other to back up and restore.
 
-Status: **v2, approved 2026-11-15; implemented in v0.1.0, fixed after a real-host test in v0.1.1; set-aside folder tracking in v0.2.0; logo cache fix and the bare mark as favicon in v0.2.1; snapshot times with a UTC offset fixed in v0.2.2; Back up all, named API tokens and the job list in v0.3.0; bulk actions on selected stacks in v0.4.0; stacks remembered after their containers are removed in v0.4.1**. Decisions are recorded in [Decisions](#decisions).
+Status: **v2, approved 2026-11-15; implemented in v0.1.0, fixed after a real-host test in v0.1.1; set-aside folder tracking in v0.2.0; logo cache fix and the bare mark as favicon in v0.2.1; snapshot times with a UTC offset fixed in v0.2.2; Back up all, named API tokens and the job list in v0.3.0; bulk actions on selected stacks in v0.4.0; stacks remembered after their containers are removed in v0.4.1; restores and stops that fail partway no longer lose data or leave the stack down in v0.4.2**. Decisions are recorded in [Decisions](#decisions).
 
 ## Project
 
@@ -209,7 +209,11 @@ just another `stop` stack: the agent talks to Docker directly.
 6. Run `backtrack.post-restore`, if set (see [Host commands](#host-commands)).
 7. Start the containers that were running before (all of them if none existed), then post-start hooks.
 
-A failure after step 3 leaves the stack stopped, alerts, and logs how to roll back (rename `.pre-restore` back).
+If a container won't stop in step 1, the ones already stopped are started again and nothing is changed.
+
+A failure after step 3 leaves the stack stopped, alerts, and logs how to roll back (rename `.pre-restore` back). Data
+carried over in step 5 is moved back into `.pre-restore` first, because it is in no snapshot. If a path can't be moved
+back, the alert names it. Roll back before trying the restore again, so that data comes along.
 
 ## Set-aside folders
 
@@ -257,6 +261,11 @@ older than that whose stack is safe are removed with the same checks.
 The stack's `backtrack.post-restore` runs only when its containers already exist (a redeploy); on a host that has
 never run the stack the labels can't be read yet, so chain the setup in the pre-deploy step instead
 (`docker exec backtrack backtrack auto-restore myapp && bash setup.sh`).
+
+The restore is all or nothing. Files land in `<folder>.auto-restore` first and move into place once they are all
+there, keeping empty folders that already exist. If anything fails, post-restore included, the folder is emptied
+again, so the next try starts over instead of finding a partial copy. A folder that is a mount point, or has one
+inside, is restored in place and emptied on failure; there, an agent killed partway can still leave a partial copy.
 
 Failing closed is deliberate: a fresh start on top of a failed restore creates new state and a new "latest"
 that hides the real one. The agent must be deployed on a host before the stacks that use auto-restore. The
@@ -381,7 +390,7 @@ a log.
 name: backtrack
 services:
   agent:
-    image: ghcr.io/sloraris/backtrack:0.4.1
+    image: ghcr.io/sloraris/backtrack:0.4.2
     container_name: backtrack
     restart: unless-stopped
     environment:
@@ -429,11 +438,11 @@ pytest, with a real restic repo in a temp dir and a fake Docker client (records 
 - backup: `--host`, tags, excludes, empty-folder refusal, start after a failed backup, stopped stacks stay
   stopped, retention override, hooks called and hook failure tolerated.
 - restore: safety snapshot, `.pre-restore` rename and rotation, owners and modes kept (CI runs as root),
-  excluded-path carry-over, post-restore before start, failure leaves stack stopped.
+  excluded-path carry-over and its return on failure, post-restore before start, failure leaves stack stopped.
 - set-aside folders: recorded on restore and rotation, verdicts (settling, safe, unhealthy, restart, failed
   restore), removal refused while not safe, for unrecorded or tampered paths and without the safety snapshot,
   auto-remove, adoption from job history.
-- auto-restore: every row of the table above, including the split-brain guard via a fake presence file.
+- auto-restore: every row of the table above, including the split-brain guard via a fake presence file, and a second try after a failed one.
 - migration: backup tagged on machine A, restore on B uses the same series and B's next backup uses A's
   snapshot as parent.
 - maintenance lease: claim, renew, stale takeover, hub assignment, second claimant ignored.

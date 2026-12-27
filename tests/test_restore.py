@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from backtrack.docker import DockerError
 from backtrack.ops import OpError
 from backtrack.restic import ResticError
 from backtrack.stacks import L_MODE, L_POST_RESTORE
@@ -140,6 +141,52 @@ def test_failed_post_restore_leaves_stack_stopped(lab):
     assert lab.docker.calls == [("stop", "app-web")]
 
 
+def test_failed_post_restore_puts_excluded_data_back(lab):
+    d, _ = backed_up(lab, files={"cfg": "1", "worlds/w": "WORLD", "a/cache/x": "X",
+                                 ".backupignore": "worlds/\ncache/\n"}, labels={L_POST_RESTORE: "false"})
+    lab.docker.host_result = (1, "nope")
+    with pytest.raises(OpError, match="post-restore"):
+        lab.agent.restore("app", lab.job())
+    aside = d.with_name("app.pre-restore")
+    assert (aside / "worlds" / "w").read_text() == "WORLD" and (aside / "a" / "cache" / "x").read_text() == "X"
+    assert not (d / "worlds").exists()
+    # following the rollback instructions brings everything back
+    shutil.rmtree(d)
+    aside.rename(d)
+    assert (d / "worlds" / "w").read_text() == "WORLD" and (d / "cfg").read_text() == "1"
+
+
+def test_excluded_data_that_cannot_go_back_is_named(lab, monkeypatch):
+    d, _ = backed_up(lab, files={"cfg": "1", "worlds/w": "WORLD", ".backupignore": "worlds/\n"},
+                     labels={L_POST_RESTORE: "false"})
+    lab.docker.host_result = (1, "nope")
+    real = os.rename
+
+    def rename(src, dst):
+        if Path(src) == d / "worlds":
+            raise OSError("busy")
+        real(src, dst)
+
+    monkeypatch.setattr("backtrack.ops.os.rename", rename)
+    with pytest.raises(OpError, match="post-restore"):
+        lab.agent.restore("app", lab.job())
+    hint = lab.notifier.failures[-1][2]
+    assert f"worlds is excluded from backups and now exists only in {d}" in hint
+    assert hint.index("move it back") < hint.index("remove")
+
+
+def test_failed_stop_starts_the_stack_again_and_alerts(lab):
+    d, _ = backed_up(lab, files={"f": "current"})
+    lab.docker.add("app", "db", {L_MODE: "stop"})
+    lab.docker._get("app-web").depends_on = ["db"]
+    lab.docker.fail_stop = {"app-db"}
+    with pytest.raises(DockerError):
+        lab.agent.restore("app", lab.job())
+    assert all(c.running for c in lab.docker.items)
+    assert (d / "f").read_text() == "current" and not d.with_name("app.pre-restore").exists()
+    assert [f[:2] for f in lab.notifier.failures] == [("app", "restore")]
+
+
 def test_failed_safety_snapshot_changes_nothing(lab, monkeypatch):
     d, _ = backed_up(lab, files={"f": "current"})
 
@@ -219,6 +266,70 @@ def test_auto_restore_custom_path_and_post_restore(lab, tmp_path):
     assert lab.agent.auto_restore("app", lab.job(), path=target) == 0
     assert (target / "f").read_text() == "x"
     assert lab.docker.host_commands and lab.docker.host_commands[0][0] == "echo hi"
+
+
+def broken_restore(lab, monkeypatch):
+    """A restore that writes one file and then fails. Returns an undo."""
+    def partial(snap, target):
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "a").write_text("1")
+        raise ResticError("restic restore failed")
+
+    real = lab.restic.restore
+    monkeypatch.setattr(lab.restic, "restore", partial)
+    return lambda: monkeypatch.setattr(lab.restic, "restore", real)
+
+
+@pytest.mark.parametrize("mounted", [False, True])
+def test_auto_restore_after_a_failed_one_starts_over(lab, monkeypatch, mounted):
+    d, _ = backed_up(lab, files={"a": "1", "b": "2"})
+    shutil.rmtree(d)
+    if mounted:  # restored in place, since files can't be renamed into a mount
+        d.mkdir()
+        monkeypatch.setattr("backtrack.ops.os.path.ismount", lambda p: Path(p) == d)
+    fix = broken_restore(lab, monkeypatch)
+    assert lab.agent.auto_restore("app", lab.job()) == 1
+    assert not d.exists() or not list(d.iterdir())
+    fix()
+    assert lab.agent.auto_restore("app", lab.job()) == 0
+    assert sorted(p.name for p in d.iterdir()) == ["a", "b"]
+    assert not d.with_name("app.auto-restore").exists()
+
+
+def test_auto_restore_replaces_what_a_killed_one_left(lab):
+    d, _ = backed_up(lab, files={"a": "1"})
+    shutil.rmtree(d)
+    staging = d.with_name("app.auto-restore")
+    staging.mkdir()
+    (staging / "half").write_text("x")
+    assert lab.agent.auto_restore("app", lab.job()) == 0
+    assert [p.name for p in d.iterdir()] == ["a"]
+    assert not staging.exists()
+
+
+def test_auto_restore_with_failed_post_restore_fails_again(lab):
+    d, _ = backed_up(lab, files={"f": "x"}, labels={L_POST_RESTORE: "false"})
+    shutil.rmtree(d)
+    lab.docker.host_result = (1, "nope")
+    assert lab.agent.auto_restore("app", lab.job()) == 1
+    assert lab.agent.auto_restore("app", lab.job()) == 1
+    lab.docker.host_result = (0, "")
+    assert lab.agent.auto_restore("app", lab.job()) == 0
+    assert (d / "f").read_text() == "x"
+
+
+def test_auto_restore_fills_existing_empty_folders(lab):
+    d, _ = backed_up(lab, files={"data/f": "saved", "conf.yml": "a: 1"})
+    os.chmod(d / "data", 0o700)
+    lab.agent.backup("app", lab.job())
+    shutil.rmtree(d)
+    for sub in ("data", "extra", "conf.yml"):  # conf.yml: Docker makes a folder for a missing mounted file
+        (d / sub).mkdir(parents=True)
+    inode = (d / "data").stat().st_ino
+    assert lab.agent.auto_restore("app", lab.job()) == 0
+    assert (d / "data" / "f").read_text() == "saved" and (d / "conf.yml").read_text() == "a: 1"
+    assert (d / "data").stat().st_ino == inode and (d / "data").stat().st_mode & 0o777 == 0o700
+    assert (d / "extra").is_dir()
 
 
 def test_auto_restore_rejects_bad_names(lab):

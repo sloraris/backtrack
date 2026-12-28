@@ -152,12 +152,12 @@ def page(title: str, current: str, body: str, csrf: str, toast_html: str = "", a
         + f'<div class="bt-nav">{"".join(items)}</div>'
         + f'<div class="bt-nav bt-nav--foot">{signout}</div></nav>'
         + f'<div class="bt-shell__main">{body}</div>'
-        + f'<nav class="bt-mobilenav" aria-label="Main mobile"><div class="bt-mobilenav__bar">'
+        + '<nav class="bt-mobilenav" aria-label="Main mobile"><div class="bt-mobilenav__bar">'
         + brand
-        + f'<button class="bt-btn bt-btn--ghost bt-btn--icon" type="button" '
+        + '<button class="bt-btn bt-btn--ghost bt-btn--icon" type="button" '
         + f'popovertarget="bt-menu" aria-label="{menu_label}">{ICONS["menu"]}{badge}</button></div>'
         + f'<div class="bt-mobilenav__menu" id="bt-menu" popover><div class="bt-mobilenav__bar">{brand}'
-        + f'<button class="bt-btn bt-btn--ghost bt-btn--icon" type="button" popovertarget="bt-menu" '
+        + '<button class="bt-btn bt-btn--ghost bt-btn--icon" type="button" popovertarget="bt-menu" '
         + f'popovertargetaction="hide" aria-label="Close menu">{ICONS["x"]}</button></div><div class="bt-nav">{"".join(items)}{signout}</div></div></nav>'
         + f'</div>{toast_html}<script src="{static("app.js")}" defer></script></body></html>'
     )
@@ -449,7 +449,7 @@ def stack_page(stack: dict, agent: dict, snapshots: list[dict], csrf: str, folde
         if snapshots else "")
     body = (header(name, agent["machine"], actions=actions) + warn
             + f'<div class="bt-panel">{details}</div>'
-            + f'<section class="bt-section bt-section--card"><div class="bt-section__head"><div><h2 class="bt-h2">Snapshots</h2>'
+            + '<section class="bt-section bt-section--card"><div class="bt-section__head"><div><h2 class="bt-h2">Snapshots</h2>'
             + f'</div></div><div class="bt-card bt-card--flush">{snaps}</div></section>'
             + prerestore_section(name, folders or [], csrf) + restore)
     return f'<main id="main" class="bt-page">{body}</main>'
@@ -521,9 +521,9 @@ def agent_page(agent: dict, settings: list[dict] | None, lease: dict | None, hub
     warn = callout("error", "Settings not saved", error) if error else ""
     state = "online" if agent.get("online") else "offline"
     body = (header(m, f"agent · {state}", "Changes save as you make them.", actions=backup_all([agent], csrf, m)) + warn
-            + f'<section class="bt-section bt-section--card"><div class="bt-section__head"><div><h2 class="bt-h2">Schedule'
+            + '<section class="bt-section bt-section--card"><div class="bt-section__head"><div><h2 class="bt-h2">Schedule'
             + f'</h2></div></div>{settings_html}</section>'
-            + f'<section class="bt-section bt-section--card"><div class="bt-section__head"><div><h2 class="bt-h2">'
+            + '<section class="bt-section bt-section--card"><div class="bt-section__head"><div><h2 class="bt-h2">'
             + f'Repository</h2></div></div>{maint}</section>')
     return f'<main id="main" class="bt-page bt-page--narrow">{body}</main>'
 

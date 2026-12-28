@@ -110,7 +110,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "token":
         return _token(cfg, args)
 
-    from backtrack.service import Service, build_agent
+    from backtrack.service import build_agent
     agent = build_agent(cfg)
 
     if args.cmd == "serve":

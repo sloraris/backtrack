@@ -1,0 +1,24 @@
+# One pull request a month with every update.
+# Not touched: restic, and Python beyond patch releases. The Dockerfile and ci.yml each pin them, so change both together.
+version: 2
+multi-ecosystem-groups:
+  monthly:
+    schedule:
+      interval: monthly
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    patterns: ["*"]
+    multi-ecosystem-group: monthly
+  - package-ecosystem: pip
+    directory: /
+    patterns: ["*"]
+    multi-ecosystem-group: monthly
+  - package-ecosystem: docker
+    directory: /
+    patterns: ["*"]
+    multi-ecosystem-group: monthly
+    ignore:
+      - dependency-name: restic/restic
+      - dependency-name: python
+        update-types: [version-update:semver-major, version-update:semver-minor]

@@ -164,6 +164,7 @@ for each stack's last backup, and `/jobs?state=failed` for what went wrong and w
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -e '.[test]'
+.venv/bin/ruff check
 .venv/bin/python -m pytest        # needs restic on PATH; ownership tests run only as root
 ```
 

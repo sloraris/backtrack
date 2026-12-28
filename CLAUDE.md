@@ -1,8 +1,17 @@
 # Working on Backtrack
 
 Backtrack is a public, general-purpose project. Write it for anyone who runs Docker Compose stacks, not for one
-particular setup. Design notes are in [docs/design.md](docs/design.md). How to run the tests is in the README's
-Development section.
+particular setup. Design notes are in [docs/design.md](docs/design.md).
+
+## Checks before every commit
+
+```bash
+.venv/bin/ruff check
+.venv/bin/python -m pytest        # needs restic on PATH; ownership tests run only as root
+```
+
+The README's Development section sets up `.venv`. CI runs both as root with the restic version pinned in
+`.github/workflows/ci.yml`. The Dockerfile pins the same restic and Python versions: change them together.
 
 ## Keep deployment details out
 
@@ -32,4 +41,11 @@ Before you push, open a PR, or file or edit an issue:
 3. If something slipped in, fix it before pushing. Change the files, and reword the commit messages while the
    branch is still local. Once a commit is pushed, don't force-push. Tell the maintainer, who decides what to do.
 
-Plain pushes only. Work on a branch, open a PR, and let the maintainer merge.
+Plain pushes only. Work on a branch started from the latest `main`, one per PR, and let the maintainer merge, by
+squash.
+
+## Releases
+
+1. In a PR, set the new version in `pyproject.toml`, `src/backtrack/__init__.py` and the image tags in the examples.
+2. After it's merged, the maintainer publishes a GitHub release with the tag `vX.Y.Z` on `main`. CI then tests again and
+   publishes `ghcr.io/sloraris/backtrack` as `X.Y.Z`, `X.Y` and `latest`. Every push to `main` publishes `edge`.

@@ -41,8 +41,9 @@ Before you push, open a PR, or file or edit an issue:
 3. If something slipped in, fix it before pushing. Change the files, and reword the commit messages while the
    branch is still local. Once a commit is pushed, don't force-push. Tell the maintainer, who decides what to do.
 
-Plain pushes only. Work on a branch started from the latest `main`, one per PR, and let the maintainer merge, by
-squash.
+Plain pushes only. Work on a branch started from the latest `main`, one per PR, and let the maintainer merge by
+squash, the only merge type the repo allows. The commit on `main` is the PR title alone, plus one co-author line GitHub
+adds for Claude, so the title has to say what changed. Don't paste commit messages or more co-author lines into it.
 
 ## Releases
 

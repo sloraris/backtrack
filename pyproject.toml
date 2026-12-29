@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools>=84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -12,7 +12,7 @@ requires-python = ">=3.13"
 dependencies = []
 
 [project.optional-dependencies]
-test = ["pytest>=8", "ruff==0.16.9"]
+test = ["pytest>=9.2.0", "ruff==0.17.8"]
 
 [project.scripts]
 backtrack = "backtrack.cli:main"

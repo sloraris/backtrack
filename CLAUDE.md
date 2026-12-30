@@ -45,6 +45,23 @@ Plain pushes only. Work on a branch started from the latest `main`, one per PR, 
 squash, the only merge type the repo allows. The commit on `main` is the PR title alone, plus one co-author line GitHub
 adds for Claude, so the title has to say what changed. Don't paste commit messages or more co-author lines into it.
 
+## Agent skills
+
+Build plans with the `grill-with-docs` skill, then split them into GitHub issues with `to-tickets`.
+
+### Issue tracker
+
+Issues, specs and plans live in this repo's GitHub Issues. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See
+`docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `CONTEXT.md` and `docs/adr/` at the repo root, next to `docs/design.md`. See `docs/agents/domain.md`.
+
 ## Releases
 
 1. In a PR, set the new version in `pyproject.toml`, `src/backtrack/__init__.py` and the image tags in the examples.

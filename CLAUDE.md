@@ -3,6 +3,11 @@
 Backtrack is a public, general-purpose project. Write it for anyone who runs Docker Compose stacks, not for one
 particular setup. Design notes are in [docs/design.md](docs/design.md).
 
+## Start from an issue
+
+Before changing anything, use the `plan-with-tickets` skill. Without that skill, find or open a GitHub issue for the change.
+Link it in the pull request's description with `Closes #n`, or `Part of #n` if more is left to do. CI looks for the link.
+
 ## Checks before every commit
 
 ```bash
@@ -46,8 +51,6 @@ squash, the only merge type the repo allows. The commit on `main` is the PR titl
 adds for Claude, so the title has to say what changed. Don't paste commit messages or more co-author lines into it.
 
 ## Agent skills
-
-Build plans with the `grill-with-docs` skill, then split them into GitHub issues with `to-tickets`.
 
 ### Issue tracker
 

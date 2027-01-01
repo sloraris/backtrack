@@ -1,0 +1,23 @@
+name: linked issue
+
+# Its own workflow, because ci skips pull requests that only change docs.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+jobs:
+  linked-issue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Linked issue
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/linked_issue.py
